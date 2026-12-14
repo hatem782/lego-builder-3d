@@ -1,0 +1,17 @@
+{
+  "name": "LEGO Playground — Kindergarten Builder",
+  "short_name": "LEGO Play",
+  "description": "A small 3D LEGO playground for kids. Build, save, and keep playing offline.",
+  "id": "./",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#cfeaff",
+  "theme_color": "#ff5a5f",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#ff5a5f">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="LEGO Playground">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<title>LEGO Playground — Kindergarten Builder</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<canvas id="scene"></canvas>
+
+<header id="topbar">
+  <div class="brand">
+    <div class="logo" aria-hidden="true">
+      <svg width="20" height="15" viewBox="0 0 20 15" fill="none">
+        <rect x="0" y="5" width="20" height="10" rx="2.5" fill="#fff"/>
+        <rect x="3" y="0" width="5.4" height="6.5" rx="1.6" fill="#fff"/>
+        <rect x="11.6" y="0" width="5.4" height="6.5" rx="1.6" fill="#fff"/>
+      </svg>
+    </div>
+    <div><strong>LEGO Playground</strong><span class="sub">Kindergarten builder</span></div>
+  </div>
+  <label class="build-pill" title="Rename this build">
+    <span class="dot"></span>
+    <input id="buildName" maxlength="40" spellcheck="false" aria-label="Build name">
+  </label>
+  <nav class="actions">
+    <button class="btn" data-act="undo" title="Undo (Ctrl+Z)">Undo</button>
+    <button class="btn" data-act="redo" title="Redo (Ctrl+Y)">Redo</button>
+    <button class="btn" data-act="shot" title="Download a screenshot">Screenshot</button>
+    <button class="btn" data-act="save" title="Save to this browser">Save</button>
+    <button class="btn primary" data-act="builds" title="Your saved buildings">Builds</button>
+  </nav>
+</header>
+
+<button id="panelToggle" class="panel-toggle" type="button" aria-controls="inventory" aria-expanded="true" aria-label="Hide pieces panel">Hide pieces</button>
+<aside id="inventory">
+  <div class="inventory-inner">
+    <section class="card">
+      <h2>Pieces</h2>
+      <div id="shapes" class="shape-grid"></div>
+      <div class="shape-add">
+        <input id="shapeW" type="number" min="1" max="28" step="1" inputmode="numeric" placeholder="W" aria-label="New piece width in studs" title="Width in studs">
+        <input id="shapeH" type="number" min="1" max="28" step="1" inputmode="numeric" placeholder="H" aria-label="New piece height in studs" title="Height in studs">
+        <button id="addShapeBtn" type="button" title="Add a new piece size (W × H studs)">Add</button>
+      </div>
+    </section>
+    <section class="card">
+      <h2>Colour</h2>
+      <div id="colors" class="color-grid"></div>
+    </section>
+    <section class="card">
+      <h2>Tool</h2>
+      <div class="tool-row">
+        <button id="toolBuild" class="tool sel" data-tool="build">Build</button>
+        <button id="toolErase" class="tool" data-tool="erase">Erase</button>
+        <button id="rotateBtn" class="tool icon" title="Rotate piece (R)">Rotate</button>
+      </div>
+    </section>
+    <section class="card move-card">
+      <div class="move-head">
+        <h2>Move build</h2>
+        <span class="move-sub">1 stud</span>
+      </div>
+      <div class="move-grid">
+        <span></span>
+        <button type="button" class="move-btn" data-move="up" aria-label="Move up" title="Move up">&#9650;</button>
+        <span></span>
+        <button type="button" class="move-btn" data-move="left" aria-label="Move left" title="Move left">&#9664;</button>
+        <button type="button" class="move-btn" data-move="down" aria-label="Move down" title="Move down">&#9660;</button>
+        <button type="button" class="move-btn" data-move="right" aria-label="Move right" title="Move right">&#9654;</button>
+      </div>
+    </section>
+    <div class="hint">Left-click: place &middot; Right-click: remove<br>Drag: orbit &middot; Scroll: zoom &middot; R: rotate</div>
+  </div>
+</aside>
+
+<div id="stats"><b id="pieceCount">0</b> pieces</div>
+
+<div id="viewbar">
+  <div class="view-presets">
+    <button data-view="iso">Iso</button>
+    <button data-view="front">Front</button>
+    <button data-view="back">Back</button>
+    <button data-view="left">Left</button>
+    <button data-view="right">Right</button>
+    <button data-view="top">Top</button>
+  </div>
+  <button id="autoRotate" title="Slowly orbit the camera">Auto-orbit</button>
+</div>
+
+<div id="toasts"></div>
+
+<div id="modal" class="modal" hidden>
+  <div class="modal-card" role="dialog" aria-modal="true" aria-label="Your builds">
+    <header>
+      <h2>Your builds</h2>
+      <button class="modal-close" data-act="closeModal" aria-label="Close">&times;</button>
+    </header>
+    <div id="buildList" class="build-list"></div>
+    <footer>
+      <button class="btn primary" data-act="newBuild">New build</button>
+      <span class="spacer"></span>
+      <button class="btn" data-act="import">Import JSON</button>
+      <button class="btn" data-act="export">Export JSON</button>
+    </footer>
+  </div>
+</div>
+
+<input type="file" id="importFile" accept="application/json,.json" hidden>
+
+<div id="sizeGate" class="gate" hidden>
+  <div class="gate-card" role="dialog" aria-modal="true" aria-label="Choose playground size">
+    <h2>Choose your playground</h2>
+    <p class="gate-sub">How big should the baseplate be? Pick a preset or set your own width and depth in studs.</p>
+    <div id="sizeOptions" class="size-options">
+      <button type="button" class="size-opt" data-size="16"><b>Small</b><span>16 × 16</span></button>
+      <button type="button" class="size-opt" data-size="28"><b>Medium</b><span>28 × 28</span></button>
+      <button type="button" class="size-opt" data-size="40"><b>Large</b><span>40 × 40</span></button>
+      <button type="button" class="size-opt" data-size="custom"><b>Custom</b><span>Your size</span></button>
+    </div>
+    <div id="sizeCustom" class="size-custom" hidden>
+      <label>Width <input id="sizeX" type="number" min="4" max="64" step="1" inputmode="numeric" value="28"></label>
+      <span class="times">×</span>
+      <label>Depth <input id="sizeY" type="number" min="4" max="64" step="1" inputmode="numeric" value="28"></label>
+    </div>
+    <p id="sizeNote" class="gate-note">Baseplate 28 × 28 studs.</p>
+    <button id="sizeStart" type="button" class="btn primary gate-start">Start building</button>
+  </div>
+</div>
+
+<div id="loading" hidden><div class="loader-card"><div class="loader-brick"></div>Building the playground&hellip;</div></div>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>
