@@ -1,4 +1,4 @@
-const CACHE = 'lego-playground-v1';
+const CACHE = 'lego-playground-v3';
 const SHELL = [
   './',
   './index.html',

@@ -118,9 +118,15 @@
 <input type="file" id="importFile" accept="application/json,.json" hidden>
 
 <div id="sizeGate" class="gate" hidden>
-  <div class="gate-card" role="dialog" aria-modal="true" aria-label="Choose playground size">
+  <div class="gate-card" role="dialog" aria-modal="true" aria-label="Choose playground">
     <h2>Choose your playground</h2>
-    <p class="gate-sub">How big should the baseplate be? Pick a preset or set your own width and depth in studs.</p>
+    <p class="gate-sub">Pick a place and a baseplate size. You can change this when you start a new build.</p>
+    <div class="gate-section">Place</div>
+    <div id="envOptions" class="env-options">
+      <button type="button" class="env-opt" data-env="yard"><b>Kindergarten yard</b><span>Outside, sunny</span></button>
+      <button type="button" class="env-opt" data-env="classroom"><b>Classroom</b><span>Inside, old school</span></button>
+    </div>
+    <div class="gate-section">Baseplate size</div>
     <div id="sizeOptions" class="size-options">
       <button type="button" class="size-opt" data-size="16"><b>Small</b><span>16 × 16</span></button>
       <button type="button" class="size-opt" data-size="28"><b>Medium</b><span>28 × 28</span></button>

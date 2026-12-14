@@ -1,6 +1,6 @@
 # LEGO Playground — Kindergarten Builder
 
-A self-contained 3D LEGO building toy for the browser. On open it asks how big the baseplate should be — Small (16×16), Medium (28×28), Large (40×40), or a custom width and depth in studs — then lets you pick a brick shape and colour and stack bricks layer by layer. Everything runs locally with Three.js — no build step, no backend, no external services at runtime. Builds (each with its own baseplate size) are stored in `localStorage`, and each build can be exported to or imported from JSON.
+A self-contained 3D LEGO building toy for the browser. On open it asks for an environment (Outdoor Kindergarten Yard or Indoor Old 1st-Grade Classroom) and a baseplate size — Small (16×16), Medium (28×28), Large (40×40), or a custom width and depth in studs — then lets you pick a brick shape and colour and stack bricks layer by layer. Everything runs locally with Three.js — no build step, no backend, no external services at runtime. Builds (each with its own baseplate size and environment) are stored in `localStorage`, and each build can be exported to or imported from JSON.
 
 - **Live URL (local):** http://localhost:8000/lego-builder/
 - **Entry point:** `index.html`
@@ -9,6 +9,12 @@ A self-contained 3D LEGO building toy for the browser. On open it asks how big t
 - **3D engine:** Three.js r160, vendored under `vendor/`
 
 ---
+
+## PWA / mobile
+
+- Mobile-friendly: tap placement, responsive layout, and panel toggle.
+- PWA files: `manifest.webmanifest`, `sw.js`, and icons in `icons/`.
+- Service worker caches the local app shell for offline reload after first load (cache name/version in `sw.js`).
 
 ## 1. Quick start
 
@@ -69,6 +75,7 @@ All vendor files come from `three@0.160.0` (jsDelivr) and are served locally, so
 | Area | What it does |
 | --- | --- |
 | Baseplate size | Startup chooser: Small 16×16, Medium 28×28, Large 40×40, or custom width × depth (4–64 studs each). Stored per build; the world and decorations rebuild to fit |
+| Environment | Startup chooser: Outdoor Kindergarten Yard or Indoor Old 1st-Grade Classroom. Classroom has blocky walls/door/windows/light/chalkboard/desks and cubic alphabet-number blocks; yard has blocky trees/fence/slide/swing. Props scale with field size |
 | Pieces | 5 built-in shapes: 2×4, 2×2, 2×1, 1×1, 3×3, plus custom sizes you add |
 | Custom pieces | Enter width and height (1–28 studs); duplicates and rotated equivalents are rejected; saved with your builds |
 | Colours | 12 colours: red, orange, yellow, green, lime, teal, blue, purple, pink, white, tan, black |

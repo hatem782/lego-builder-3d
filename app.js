@@ -43,6 +43,7 @@ const COLORS = {
 const COLOR_ORDER = ['red', 'orange', 'yellow', 'green', 'lime', 'teal', 'blue', 'purple', 'pink', 'white', 'tan', 'black'];
 
 const STORE_KEY = 'lego-kindergarten-v1';
+const ENV_DEFAULT = 'yard';
 
 const canvas = document.getElementById('scene');
 const raycaster = new THREE.Raycaster();
@@ -57,6 +58,7 @@ let scene;
 let camera;
 let controls;
 let worldGroup;
+let staticGroup;
 let sunLight;
 let plateMesh;
 let ghost;
@@ -65,6 +67,9 @@ let brickList = [];
 let bricks = [];
 let brickSeq = 0;
 let buildId = null;
+let currentEnv = ENV_DEFAULT;
+let sceneReady = false;
+let uiReady = false;
 let store = loadStore();
 loadCustomShapes();
 
@@ -89,10 +94,20 @@ function normalizeField(x, y) {
   return { x: clamp(fx, FIELD_MIN, FIELD_MAX), y: clamp(fy, FIELD_MIN, FIELD_MAX) };
 }
 
+function normalizeEnv(env) {
+  return env === 'classroom' ? 'classroom' : ENV_DEFAULT;
+}
+
 function ensureField(build) {
   const f = normalizeField(build && build.field ? build.field.x : undefined, build && build.field ? build.field.y : undefined);
   if (build) build.field = { x: f.x, y: f.y };
   return f;
+}
+
+function ensureEnv(build) {
+  const env = normalizeEnv(build && build.env);
+  if (build) build.env = env;
+  return env;
 }
 
 function fitsField(b, fx, fy) {
@@ -210,9 +225,9 @@ function uniqueName(base) {
   return base + ' ' + n;
 }
 
-function createBuild(name, bricksData = [], field) {
+function createBuild(name, bricksData = [], field, env = ENV_DEFAULT) {
   const f = normalizeField(field && field.x, field && field.y);
-  const build = { id: uid(), name: uniqueName(name), bricks: bricksData.slice(), field: f, createdAt: Date.now(), updatedAt: Date.now() };
+  const build = { id: uid(), name: uniqueName(name), bricks: bricksData.slice(), field: f, env: normalizeEnv(env), createdAt: Date.now(), updatedAt: Date.now() };
   store.builds[build.id] = build;
   store.activeId = build.id;
   saveStore();
@@ -228,13 +243,14 @@ function ensureBuild() {
     store.activeId = buildId;
     saveStore();
   } else {
-    const build = { id: uid(), name: 'First build', bricks: [], field: { x: FIELD_DEFAULT, y: FIELD_DEFAULT }, createdAt: Date.now(), updatedAt: Date.now() };
+    const build = { id: uid(), name: 'First build', bricks: [], field: { x: FIELD_DEFAULT, y: FIELD_DEFAULT }, env: ENV_DEFAULT, createdAt: Date.now(), updatedAt: Date.now() };
     store.builds[build.id] = build;
     store.activeId = build.id;
     buildId = build.id;
     saveStore();
   }
   ensureField(store.builds[buildId]);
+  ensureEnv(store.builds[buildId]);
 }
 
 function syncNameInput() {
@@ -253,6 +269,8 @@ function saveActive() {
   const build = store.builds[buildId];
   if (!build) return;
   build.bricks = serializeBricks();
+  build.field = { x: FIELD_X, y: FIELD_Y };
+  build.env = normalizeEnv(currentEnv);
   build.updatedAt = Date.now();
   saveStore();
 }
@@ -518,8 +536,146 @@ function historyReset() {
   future.length = 0;
 }
 
+
+function box(w, h, d, color, opts = {}) {
+  const mat = new THREE.MeshStandardMaterial({ color, roughness: opts.roughness ?? 0.82, metalness: opts.metalness ?? 0, flatShading: !!opts.flat, emissive: opts.emissive || 0x000000, emissiveIntensity: opts.emissiveIntensity || 0 });
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+  if (opts.cast !== false) mesh.castShadow = true;
+  if (opts.receive !== false) mesh.receiveShadow = true;
+  return mesh;
+}
+
+function placeBox(parent, w, h, d, color, x, y, z, opts = {}) {
+  const m = box(w, h, d, color, opts);
+  m.position.set(x, y + h / 2, z);
+  parent.add(m);
+  return m;
+}
+
+function makeLabelTexture(text, bg, fg) {
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 128;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, 128, 128);
+  ctx.strokeStyle = 'rgba(0,0,0,0.12)';
+  ctx.lineWidth = 8;
+  ctx.strokeRect(4, 4, 120, 120);
+  ctx.fillStyle = fg;
+  ctx.font = 'bold 78px "Segoe UI", Arial, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, 64, 70);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+function addCubicBlocks(parent) {
+  const hx = FIELD_X / 2;
+  const hz = FIELD_Y / 2;
+  const items = [
+    ['A', '#f4d44a', '#c43a2f'], ['B', '#4fa3ff', '#ffffff'], ['C', '#7ed957', '#1f5f2a'],
+    ['1', '#ff8fb2', '#ffffff'], ['2', '#f5c518', '#7a3d10'], ['3', '#8fd3ff', '#1a4f8a'],
+    ['4', '#b18cff', '#ffffff']
+  ];
+  const spots = [
+    [-hx - 4.2, hz * 0.35], [-hx - 6.2, hz * 0.72], [-hx - 3.6, -hz * 0.25],
+    [hx + 4.0, hz * 0.55], [hx + 6.0, hz * 0.1], [hx + 4.4, -hz * 0.55], [-hx - 5.4, -hz * 0.7]
+  ];
+  const size = 1.8;
+  items.forEach((it, i) => {
+    const sp = spots[i % spots.length];
+    const group = new THREE.Group();
+    const tex = makeLabelTexture(it[0], it[1], it[2]);
+    const mats = [1, 2, 3, 4, 5, 6].map(() => new THREE.MeshStandardMaterial({ color: new THREE.Color(it[1]), roughness: 0.72 }));
+    mats[4] = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.72 });
+    mats[5] = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.72 });
+    const cube = new THREE.Mesh(new THREE.BoxGeometry(size, size, size), mats);
+    cube.position.y = size / 2;
+    cube.castShadow = true;
+    cube.receiveShadow = true;
+    cube.rotation.y = (i * 0.35) - 0.5;
+    group.add(cube);
+    group.position.set(sp[0], GROUND_Y, sp[1]);
+    parent.add(group);
+  });
+}
+
+function addBlockTree(parent, x, z, s) {
+  const g = new THREE.Group();
+  const trunkMat = 0x8a5a34;
+  const leafMat = 0x4ea84a;
+  const leafDark = 0x3f8e3f;
+  const t = s * 0.9;
+  for (let i = 0; i < 3; i++) placeBox(g, t, t, t, trunkMat, 0, GROUND_Y + i * t, 0);
+  const topY = GROUND_Y + 3 * t;
+  const b = s * 0.95;
+  for (let dx = -1; dx <= 1; dx++) {
+    for (let dz = -1; dz <= 1; dz++) {
+      for (let dy = 0; dy < 2; dy++) {
+        if (Math.abs(dx) === 1 && Math.abs(dz) === 1 && dy === 1) continue;
+        placeBox(g, b, b, b, (dx + dz + dy) % 2 === 0 ? leafMat : leafDark, dx * b, topY + dy * b, dz * b, { roughness: 0.95 });
+      }
+    }
+  }
+  placeBox(g, b, b, b, leafMat, 0, topY + 2 * b, 0, { roughness: 0.95 });
+  g.position.set(x, 0, z);
+  parent.add(g);
+}
+
+function addBlockSlide(parent) {
+  const g = new THREE.Group();
+  const blue = 0x4fa3ff;
+  const yellow = 0xffd23f;
+  const pink = 0xff8fb2;
+  for (let i = 0; i < 4; i++) placeBox(g, 2.4, 0.35, 2.4, yellow, 0, GROUND_Y + i * 0.9, 0);
+  placeBox(g, 2.8, 0.35, 2.8, yellow, 0, GROUND_Y + 3.6, 0);
+  for (let i = 0; i < 5; i++) placeBox(g, 1.2, 0.35, 0.8, blue, 0, GROUND_Y + 0.35 + i * 0.72, -1.8);
+  for (let i = 0; i < 8; i++) placeBox(g, 2.2, 0.3, 0.8, pink, 0, GROUND_Y + 3.1 - i * 0.38, 1.6 + i * 0.75);
+  for (const [x, z] of [[-1.1, -1.1], [1.1, -1.1], [-1.1, 1.1], [1.1, 1.1]]) placeBox(g, 0.35, 3.8, 0.35, blue, x, GROUND_Y, z);
+  g.position.set(FIELD_X / 2 + 7, 0, 0);
+  g.rotation.y = -Math.PI / 2;
+  parent.add(g);
+}
+
+function addBlockFence(parent) {
+  const hx = FIELD_X / 2 + 1.9;
+  const hz = FIELD_Y / 2 + 1.9;
+  const post = 0xffcf8a;
+  const rail = 0xfff1d8;
+  const step = 3.4;
+  const nx = Math.max(1, Math.round((hx * 2) / step));
+  const nz = Math.max(1, Math.round((hz * 2) / step));
+  const posts = [];
+  for (let i = 0; i <= nx; i++) { const x = -hx + (i / nx) * hx * 2; posts.push([x, hz], [x, -hz]); }
+  for (let i = 1; i < nz; i++) { const z = -hz + (i / nz) * hz * 2; posts.push([hx, z], [-hx, z]); }
+  for (const [x, z] of posts) placeBox(parent, 0.35, 2.2, 0.35, post, x, GROUND_Y, z);
+  for (const y of [0.75, 1.55]) {
+    placeBox(parent, hx * 2 + 0.4, 0.2, 0.18, rail, 0, GROUND_Y + y, hz);
+    placeBox(parent, hx * 2 + 0.4, 0.2, 0.18, rail, 0, GROUND_Y + y, -hz);
+    placeBox(parent, 0.18, 0.2, hz * 2 + 0.4, rail, hx, GROUND_Y + y, 0);
+    placeBox(parent, 0.18, 0.2, hz * 2 + 0.4, rail, -hx, GROUND_Y + y, 0);
+  }
+}
+
+function addYardProps(parent) {
+  addBlockFence(parent);
+  const hx = FIELD_X / 2;
+  const hz = FIELD_Y / 2;
+  const spots = [[-hx - 9, -hz + 2, 1.2], [-hx - 7, hz + 4, 1.0], [hx + 8, hz + 4, 1.15], [hx + 9, -hz - 2, 0.95], [-hx * 0.2, -hz - 10, 1.1], [-hx - 11, 2, 0.85]];
+  spots.forEach(([x, z, s]) => addBlockTree(parent, x, z, s));
+  addBlockSlide(parent);
+  addCubicBlocks(parent);
+  for (const [x, z] of [[-hx - 2, hz + 2], [hx + 2, hz + 2], [-hx - 2, -hz - 2], [hx + 2, -hz - 2]]) {
+    placeBox(parent, 1.1, 0.7, 1.1, 0x5da85a, x, GROUND_Y, z, { roughness: 0.95 });
+    placeBox(parent, 0.8, 0.5, 0.8, 0x76bf6e, x, GROUND_Y + 0.7, z, { roughness: 0.95 });
+  }
+}
+
 function createSky() {
-  const geo = new THREE.SphereGeometry(190, 32, 20);
+  const geo = new THREE.SphereGeometry(260, 32, 20);
   const mat = new THREE.ShaderMaterial({
     side: THREE.BackSide,
     depthWrite: false,
@@ -531,224 +687,244 @@ function createSky() {
   return sky;
 }
 
-function buildFence(group) {
-  const hx = FIELD_X / 2 + 1.9;
-  const hz = FIELD_Y / 2 + 1.9;
-  const railMat = new THREE.MeshStandardMaterial({ color: 0xfff4e0, roughness: 0.7 });
-  const postMat = new THREE.MeshStandardMaterial({ color: 0xffcf8a, roughness: 0.6 });
-  const postGeo = new THREE.CylinderGeometry(0.14, 0.14, 2.1, 10);
-  const coords = [];
-  const step = 3.4;
-  const nx = Math.max(1, Math.round((hx * 2) / step));
-  const nz = Math.max(1, Math.round((hz * 2) / step));
-  for (let i = 0; i <= nx; i++) {
-    const x = -hx + (i / nx) * hx * 2;
-    coords.push([x, hz], [x, -hz]);
-  }
-  for (let i = 1; i < nz; i++) {
-    const z = -hz + (i / nz) * hz * 2;
-    coords.push([hx, z], [-hx, z]);
-  }
-  const posts = new THREE.InstancedMesh(postGeo, postMat, coords.length);
-  const m4 = new THREE.Matrix4();
-  coords.forEach(([x, z], i) => {
-    m4.makeTranslation(x, GROUND_Y + 1.05, z);
-    posts.setMatrixAt(i, m4);
-  });
-  posts.castShadow = true;
-  posts.receiveShadow = true;
-  group.add(posts);
-  for (const y of [GROUND_Y + 0.72, GROUND_Y + 1.5]) {
-    const railX = new THREE.Mesh(new THREE.BoxGeometry(hx * 2 + 0.3, 0.12, 0.1), railMat);
-    railX.position.set(0, y, hz);
-    railX.castShadow = true;
-    group.add(railX);
-    const railX2 = railX.clone();
-    railX2.position.z = -hz;
-    group.add(railX2);
-    const railZ = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.12, hz * 2 + 0.3), railMat);
-    railZ.position.set(hx, y, 0);
-    railZ.castShadow = true;
-    group.add(railZ);
-    const railZ2 = railZ.clone();
-    railZ2.position.x = -hx;
-    group.add(railZ2);
-  }
-}
-
-function addTrees(parent) {
-  const trunkMat = new THREE.MeshStandardMaterial({ color: 0x8a5a34, roughness: 0.95 });
-  const leafMats = [0x4fa64a, 0x63b957, 0x3d8f42].map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.9, flatShading: true }));
-  const hx = FIELD_X / 2;
-  const hz = FIELD_Y / 2;
-  const spots = [
-    [-hx - 9, -hz + 2, 1.25],
-    [-hx - 7, hz + 4, 1.0],
-    [hx + 8, hz + 4, 1.15],
-    [hx + 9, -hz - 2, 0.95],
-    [-hx * 0.2, -hz - 10, 1.1],
-    [-hx - 11, 2, 0.85]
-  ];
-  for (const [x, z, s] of spots) {
+function addClouds(parent) {
+  clouds.length = 0;
+  const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, flatShading: true });
+  for (let i = 0; i < 8; i++) {
     const group = new THREE.Group();
-    const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.3 * s, 0.42 * s, 2.8 * s, 10), trunkMat);
-    trunk.position.y = 1.4 * s;
-    trunk.castShadow = true;
-    trunk.receiveShadow = true;
-    group.add(trunk);
-    const puffGeo = new THREE.IcosahedronGeometry(1.3 * s, 1);
-    const puffs = [[0, 3.3, 0, 1.25], [-0.95, 2.8, 0.25, 0.8], [0.95, 2.85, -0.2, 0.85], [0.1, 2.6, 0.9, 0.7], [-0.15, 2.55, -0.9, 0.65]];
-    puffs.forEach(([px, py, pz, ps], i) => {
-      const leaf = new THREE.Mesh(puffGeo, leafMats[i % leafMats.length]);
-      leaf.position.set(px * s, py * s, pz * s);
-      leaf.scale.setScalar(ps);
-      leaf.castShadow = true;
-      leaf.receiveShadow = true;
-      group.add(leaf);
-    });
-    group.position.set(x, GROUND_Y, z);
+    const n = 4 + Math.floor(Math.random() * 4);
+    for (let j = 0; j < n; j++) {
+      const puff = box(2.2 + Math.random() * 1.8, 1.1 + Math.random() * 0.8, 1.6 + Math.random() * 1.2, 0xffffff, { roughness: 1, flat: true, cast: false, receive: false });
+      puff.material = mat;
+      puff.position.set((Math.random() - 0.5) * 5.5, (Math.random() - 0.5) * 0.6, (Math.random() - 0.5) * 2.2);
+      group.add(puff);
+    }
+    group.position.set((Math.random() - 0.5) * 180, 28 + Math.random() * 12, (Math.random() - 0.5) * 180);
+    group.userData.speed = 0.35 + Math.random() * 0.45;
+    clouds.push(group);
     parent.add(group);
   }
 }
 
-function addSlide(parent) {
-  const group = new THREE.Group();
-  const blue = new THREE.MeshStandardMaterial({ color: 0x4fa3ff, roughness: 0.35, metalness: 0 });
-  const pink = new THREE.MeshStandardMaterial({ color: 0xff8fb2, roughness: 0.4, metalness: 0 });
-  const yellow = new THREE.MeshStandardMaterial({ color: 0xffd23f, roughness: 0.4, metalness: 0 });
-  const platform = new THREE.Mesh(new THREE.BoxGeometry(3, 0.3, 3), yellow);
-  platform.position.y = 3.2;
-  platform.castShadow = true;
-  platform.receiveShadow = true;
-  group.add(platform);
-  const legGeo = new THREE.CylinderGeometry(0.14, 0.14, 3.2, 8);
-  for (const [x, z] of [[-1.25, -1.25], [1.25, -1.25], [-1.25, 1.25], [1.25, 1.25]]) {
-    const leg = new THREE.Mesh(legGeo, blue);
-    leg.position.set(x, 1.6, z);
-    leg.castShadow = true;
-    leg.receiveShadow = true;
-    group.add(leg);
+function addWindow(parent, x, y, z, w, h, axis) {
+  const frame = 0xd8c6a8;
+  const glassMat = new THREE.MeshStandardMaterial({ color: 0xcfeaff, roughness: 0.08, metalness: 0.05, transparent: true, opacity: 0.45, emissive: 0xdff4ff, emissiveIntensity: 0.55, side: THREE.DoubleSide });
+  const depth = 0.25;
+  const make = (bw, bh, bd, cx, cy, cz) => {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(bw, bh, bd), new THREE.MeshStandardMaterial({ color: frame, roughness: 0.7 }));
+    m.position.set(cx, cy, cz);
+    m.castShadow = false; m.receiveShadow = true;
+    parent.add(m);
+  };
+  if (axis === 'x') {
+    make(depth, h, w, x, y, z);
+    const glass = new THREE.Mesh(new THREE.BoxGeometry(0.06, h - 0.35, w - 0.35), glassMat);
+    glass.position.set(x, y, z); parent.add(glass);
+    make(depth + 0.04, h, 0.18, x, y, z);
+    make(depth + 0.04, 0.18, w, x, y, z);
+  } else {
+    make(w, h, depth, x, y, z);
+    const glass = new THREE.Mesh(new THREE.BoxGeometry(w - 0.35, h - 0.35, 0.06), glassMat);
+    glass.position.set(x, y, z); parent.add(glass);
+    make(0.18, h, depth + 0.04, x, y, z);
+    make(w, 0.18, depth + 0.04, x, y, z);
   }
-  for (let i = 0; i < 4; i++) {
-    const step = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.14, 0.5), blue);
-    step.position.set(0, 0.8 + i * 0.8, -1.65);
-    step.castShadow = true;
-    step.receiveShadow = true;
-    group.add(step);
-  }
-  const ramp = new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.2, 8), pink);
-  ramp.position.set(0, 1.62, 3.1);
-  ramp.rotation.x = 0.45;
-  ramp.castShadow = true;
-  ramp.receiveShadow = true;
-  group.add(ramp);
-  group.position.set(FIELD_X / 2 + 7, GROUND_Y, 0);
-  group.rotation.y = -Math.PI / 2;
-  parent.add(group);
+  const sun = new THREE.Mesh(new THREE.BoxGeometry(axis === 'x' ? 0.2 : w * 0.9, h * 0.8, axis === 'x' ? w * 0.9 : 0.2), new THREE.MeshBasicMaterial({ color: 0xfff4bf, transparent: true, opacity: 0.18 }));
+  sun.position.set(axis === 'x' ? x + (x > 0 ? -0.5 : 0.5) : x, y - 0.2, axis === 'x' ? z : z + (z > 0 ? -0.5 : 0.5));
+  parent.add(sun);
 }
 
-function addBalls(parent) {
+function addChalkboard(parent, x, y, z) {
+  placeBox(parent, 0.25, 4.2, 10.5, 0x7a4e2e, x, y, z);
+  placeBox(parent, 0.08, 3.7, 9.8, 0x2f5a3a, x - 0.16, y + 0.22, z, { roughness: 0.95 });
+  placeBox(parent, 0.32, 0.18, 10.0, 0xcaa36a, x - 0.14, y - 0.1, z, { roughness: 0.8 });
+  placeBox(parent, 0.02, 0.14, 2.2, 0xf4f4ef, x - 0.28, y + 0.9, z - 1.5, { roughness: 0.6, cast: false });
+  placeBox(parent, 0.02, 0.14, 1.4, 0xf4f4ef, x - 0.28, y + 0.3, z + 1.2, { roughness: 0.6, cast: false });
+  placeBox(parent, 0.02, 0.14, 2.8, 0xf4f4ef, x - 0.28, y - 0.4, z - 0.2, { roughness: 0.6, cast: false });
+}
+
+function addTeacherDesk(parent, x, z) {
+  placeBox(parent, 5.2, 0.25, 2.4, 0xc58a55, x, GROUND_Y + 2.1, z);
+  for (const [dx, dz] of [[-2.2, -0.9], [2.2, -0.9], [-2.2, 0.9], [2.2, 0.9]]) placeBox(parent, 0.28, 2.1, 0.28, 0xa96f42, x + dx, GROUND_Y, z + dz);
+  placeBox(parent, 1.2, 0.9, 1.2, 0xd8b07a, x - 3.6, GROUND_Y, z, { roughness: 0.85 });
+  placeBox(parent, 1.2, 0.18, 1.2, 0xd8b07a, x - 3.6, GROUND_Y + 1.2, z, { roughness: 0.85 });
+  placeBox(parent, 0.16, 1.2, 0.16, 0xa96f42, x - 4.05, GROUND_Y, z - 0.45);
+  placeBox(parent, 0.16, 1.2, 0.16, 0xa96f42, x - 3.15, GROUND_Y, z - 0.45);
+}
+
+function addStudentDesk(parent, x, z) {
+  placeBox(parent, 3.2, 0.2, 1.8, 0xd2a06a, x, GROUND_Y + 1.7, z);
+  for (const [dx, dz] of [[-1.3, -0.7], [1.3, -0.7], [-1.3, 0.7], [1.3, 0.7]]) placeBox(parent, 0.2, 1.7, 0.2, 0xb07a4e, x + dx, GROUND_Y, z + dz);
+  placeBox(parent, 1.2, 0.16, 1.2, 0xc48a56, x, GROUND_Y + 1.1, z + 1.8);
+  placeBox(parent, 0.16, 1.1, 0.16, 0xb07a4e, x - 0.45, GROUND_Y, z + 1.35);
+  placeBox(parent, 0.16, 1.1, 0.16, 0xb07a4e, x + 0.45, GROUND_Y, z + 1.35);
+  placeBox(parent, 0.16, 1.1, 0.16, 0xb07a4e, x - 0.45, GROUND_Y, z + 2.25);
+  placeBox(parent, 0.16, 1.1, 0.16, 0xb07a4e, x + 0.45, GROUND_Y, z + 2.25);
+  placeBox(parent, 1.2, 0.9, 0.16, 0xc48a56, x, GROUND_Y + 1.3, z + 2.35);
+}
+
+function addAlphabetBlocksClassroom(parent) {
   const hx = FIELD_X / 2;
   const hz = FIELD_Y / 2;
-  const balls = [[-hx - 5, hz * 0.5, 0xc91a09], [-hx - 3.5, hz * 0.75, 0x1b5bd6], [hx + 5, -hz - 1, 0xf5c518], [-hx - 9, -hz * 0.3, 0x2e9e4f]];
-  for (const [x, z, color] of balls) {
-    const r = 0.95;
-    const ball = new THREE.Mesh(
-      new THREE.SphereGeometry(r, 24, 18),
-      new THREE.MeshPhysicalMaterial({ color, roughness: 0.32, clearcoat: 1, clearcoatRoughness: 0.2 })
-    );
-    ball.position.set(x, GROUND_Y + r, z);
-    ball.castShadow = true;
-    ball.receiveShadow = true;
-    parent.add(ball);
+  const items = [['A', '#f2cf4a', '#c43a2f'], ['B', '#6db8ff', '#ffffff'], ['C', '#8bd96a', '#245f2a'], ['1', '#ff9fbe', '#ffffff'], ['2', '#ffd24f', '#7a3d10'], ['3', '#9ad9ff', '#1a4f8a']];
+  const spots = [[-hx - 3.2, hz * 0.2], [-hx - 5.0, hz * 0.55], [-hx - 3.8, -hz * 0.3], [hx + 3.2, -hz * 0.1], [hx + 5.0, hz * 0.35], [hx + 3.8, hz * 0.75]];
+  const size = 1.6;
+  items.forEach((it, i) => {
+    const [x, z] = spots[i % spots.length];
+    const tex = makeLabelTexture(it[0], it[1], it[2]);
+    const mats = [0, 1, 2, 3, 4, 5].map(() => new THREE.MeshStandardMaterial({ color: new THREE.Color(it[1]), roughness: 0.72 }));
+    mats[4] = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.72 });
+    mats[5] = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.72 });
+    const cube = new THREE.Mesh(new THREE.BoxGeometry(size, size, size), mats);
+    cube.position.set(x, GROUND_Y + size / 2, z);
+    cube.rotation.y = i * 0.4;
+    cube.castShadow = true; cube.receiveShadow = true;
+    parent.add(cube);
+  });
+}
+
+function addClassroomProps(parent) {
+  const margin = 10;
+  const roomW = FIELD_X + margin * 2;
+  const roomD = FIELD_Y + margin * 2;
+  const wallH = Math.max(16, FIELD_Y * 0.5, 14);
+  const wallT = 0.6;
+  const floorY = GROUND_Y;
+  const hx = roomW / 2;
+  const hz = roomD / 2;
+
+  const floor = box(roomW, 0.5, roomD, 0xdabf94, { roughness: 0.95, cast: false });
+  floor.position.set(0, floorY - 0.25, 0); floor.receiveShadow = true; parent.add(floor);
+
+  const wallMatColor = 0xefe3c8;
+  placeBox(parent, roomW, wallH, wallT, wallMatColor, 0, floorY, -hz);
+  placeBox(parent, roomW * 0.62, wallH, wallT, wallMatColor, -roomW * 0.19, floorY, hz);
+  placeBox(parent, roomW * 0.18, wallH, wallT, wallMatColor, roomW * 0.41, floorY, hz);
+  placeBox(parent, roomW * 0.2, wallH - 7.2, wallT, wallMatColor, roomW * 0.23, floorY + 7.2, hz);
+  placeBox(parent, 3.2, 7.0, 0.25, 0x9a623c, roomW * 0.23, floorY, hz - 0.05, { roughness: 0.75 });
+  placeBox(parent, 0.3, 0.3, 0.35, 0xf2cf7a, roomW * 0.23 + 1.1, floorY + 3.2, hz + 0.05, { roughness: 0.4, metalness: 0.2, cast: false });
+
+  placeBox(parent, wallT, wallH, roomD, wallMatColor, -hx, floorY, 0);
+  placeBox(parent, wallT, wallH, roomD, wallMatColor, hx, floorY, 0);
+
+  const trimY = floorY + wallH - 0.35;
+  placeBox(parent, roomW + 0.2, 0.35, 0.35, 0xd8c6a8, 0, trimY, -hz + 0.1, { cast: false });
+  placeBox(parent, roomW + 0.2, 0.35, 0.35, 0xd8c6a8, 0, trimY, hz - 0.1, { cast: false });
+  placeBox(parent, 0.35, 0.35, roomD + 0.2, 0xd8c6a8, -hx + 0.1, trimY, 0, { cast: false });
+  placeBox(parent, 0.35, 0.35, roomD + 0.2, 0xd8c6a8, hx - 0.1, trimY, 0, { cast: false });
+
+  const winY = floorY + wallH * 0.52;
+  const winZs = [-roomD * 0.22, roomD * 0.22];
+  for (const wz of winZs) {
+    addWindow(parent, -hx + 0.02, winY, wz, 5.2, 4.2, 'x');
+    addWindow(parent, hx - 0.02, winY, wz, 5.2, 4.2, 'x');
+  }
+  addWindow(parent, 0, winY + 0.4, -hz + 0.02, 6.5, 3.8, 'z');
+
+  const shaftMat = new THREE.MeshBasicMaterial({ color: 0xfff3b0, transparent: true, opacity: 0.08 });
+  for (const [sx, sz, ry] of [[-hx + 2.2, -roomD * 0.22, 0.35], [-hx + 2.2, roomD * 0.22, 0.35], [hx - 2.2, -roomD * 0.22, -0.35], [hx - 2.2, roomD * 0.22, -0.35]]) {
+    const shaft = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.12, 10), shaftMat);
+    shaft.position.set(sx, floorY + 0.06, sz);
+    shaft.rotation.y = ry;
+    parent.add(shaft);
+  }
+
+  addChalkboard(parent, -hx + 2.2, floorY + 3.2, -roomD * 0.05);
+  addTeacherDesk(parent, -hx + 5.0, -roomD * 0.25);
+
+  const deskX0 = -Math.min(hx - 7, FIELD_X * 0.35);
+  const deskX1 = Math.min(hx - 7, FIELD_X * 0.35);
+  const deskZs = [roomD * 0.05, roomD * 0.28];
+  for (const dz of deskZs) {
+    for (let i = 0; i < 3; i++) {
+      const t = i / 2;
+      const x = deskX0 + (deskX1 - deskX0) * t;
+      if (Math.abs(x) < FIELD_X * 0.28 && Math.abs(dz) < FIELD_Y * 0.28) continue;
+      addStudentDesk(parent, x, dz);
+    }
+  }
+
+  addAlphabetBlocksClassroom(parent);
+
+  for (const [lx, lz] of [[-roomW * 0.2, -roomD * 0.1], [roomW * 0.2, -roomD * 0.1], [0, roomD * 0.2]]) {
+    placeBox(parent, 3.2, 0.25, 1.0, 0xf7f1d8, lx, floorY + wallH - 0.5, lz, { cast: false, emissive: 0xfff2bf, emissiveIntensity: 0.8 });
+    const pl = new THREE.PointLight(0xfff1cc, 0.28, roomW * 0.9, 2);
+    pl.position.set(lx, floorY + wallH - 1.2, lz);
+    parent.add(pl);
   }
 }
 
-function addClouds() {
-  const puffGeo = new THREE.IcosahedronGeometry(1, 1);
-  const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, transparent: true, opacity: 0.92, flatShading: true });
-  for (let i = 0; i < 7; i++) {
-    const group = new THREE.Group();
-    const n = 3 + Math.floor(Math.random() * 4);
-    for (let j = 0; j < n; j++) {
-      const puff = new THREE.Mesh(puffGeo, mat);
-      const s = 1.4 + Math.random() * 1.7;
-      puff.scale.set(s * 1.35, s, s);
-      puff.position.set((Math.random() - 0.5) * 4.5, (Math.random() - 0.5) * 0.7, (Math.random() - 0.5) * 2);
-      group.add(puff);
-    }
-    group.position.set((Math.random() - 0.5) * 150, 27 + Math.random() * 12, (Math.random() - 0.5) * 150);
-    group.userData.speed = 0.35 + Math.random() * 0.45;
-    clouds.push(group);
-    scene.add(group);
-  }
+function buildStaticScene() {
+  staticGroup = new THREE.Group();
+  scene.add(staticGroup);
+  initStaticScene();
 }
 
 function initStaticScene() {
-  scene.add(createSky());
+  clouds.length = 0;
+  const isClass = currentEnv === 'classroom';
+  scene.background = new THREE.Color(isClass ? 0xded6c4 : 0xd7efff);
+  scene.fog = isClass ? new THREE.Fog(0xded6c4, 40, 180) : new THREE.Fog(0xe8f7ff, 90, 260);
 
-  const hemi = new THREE.HemisphereLight(0xe8f6ff, 0x6fb56a, 0.9);
-  scene.add(hemi);
-
-  sunLight = new THREE.DirectionalLight(0xfff2d0, 2.4);
-  sunLight.position.set(-24, 38, 20);
+  if (isClass) {
+    const hemi = new THREE.HemisphereLight(0xfff3d8, 0xb89a72, 0.85);
+    staticGroup.add(hemi);
+    sunLight = new THREE.DirectionalLight(0xffe6a8, 1.9);
+    sunLight.position.set(-26, 34, 18);
+  } else {
+    staticGroup.add(createSky());
+    const hemi = new THREE.HemisphereLight(0xe8f6ff, 0x6fb56a, 0.9);
+    staticGroup.add(hemi);
+    sunLight = new THREE.DirectionalLight(0xfff2d0, 2.4);
+    sunLight.position.set(-24, 38, 20);
+    addClouds(staticGroup);
+  }
   sunLight.castShadow = true;
   sunLight.shadow.mapSize.set(2048, 2048);
   sunLight.shadow.bias = -0.00035;
   sunLight.shadow.normalBias = 0.045;
-  scene.add(sunLight);
-  scene.add(sunLight.target);
+  staticGroup.add(sunLight);
+  staticGroup.add(sunLight.target);
 
-  const fill = new THREE.DirectionalLight(0xbfe0ff, 0.5);
+  const fill = new THREE.DirectionalLight(isClass ? 0xfff0cc : 0xbfe0ff, isClass ? 0.35 : 0.5);
   fill.position.set(20, 16, -24);
-  scene.add(fill);
+  staticGroup.add(fill);
 
-  const ground = new THREE.Mesh(
-    new THREE.PlaneGeometry(400, 400),
-    new THREE.MeshStandardMaterial({ color: 0x74bd68, roughness: 0.96, metalness: 0 })
-  );
+  const groundColor = isClass ? 0xcaa97a : 0x74bd68;
+  const groundSize = isClass ? 420 : 500;
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(groundSize, groundSize), new THREE.MeshStandardMaterial({ color: groundColor, roughness: 0.96, metalness: 0 }));
   ground.rotation.x = -Math.PI / 2;
-  ground.position.y = GROUND_Y;
+  ground.position.y = isClass ? GROUND_Y - 0.02 : GROUND_Y;
   ground.receiveShadow = true;
-  scene.add(ground);
+  staticGroup.add(ground);
 
-  addClouds();
-}
-
-function addBushes(parent) {
-  const hx = FIELD_X / 2;
-  const hz = FIELD_Y / 2;
-  const bushMat = new THREE.MeshStandardMaterial({ color: 0x4c9c48, roughness: 0.9, flatShading: true });
-  const bushGeo = new THREE.IcosahedronGeometry(0.9, 1);
-  for (const [x, z, s] of [[-hx - 2, hz + 2, 0.9], [hx + 2, hz + 2, 0.8], [-hx - 2, -hz - 2, 0.85], [hx + 2, -hz - 2, 0.7]]) {
-    const bush = new THREE.Mesh(bushGeo, bushMat);
-    bush.position.set(x, GROUND_Y + s * 0.6, z);
-    bush.scale.setScalar(s);
-    bush.castShadow = true;
-    bush.receiveShadow = true;
-    parent.add(bush);
-  }
+  if (isClass) addClassroomProps(staticGroup);
 }
 
 function buildWorld() {
+  const isClass = currentEnv === 'classroom';
+  const padColor = isClass ? 0xcfae84 : 0x8fd07e;
+  const plateColor = isClass ? 0xdcc7a1 : 0xa9d6a2;
+  const studColor = isClass ? 0xe8d7b8 : 0xb8e0b0;
+
   const pad = new THREE.Mesh(
-    new THREE.CircleGeometry(Math.max(FIELD_X, FIELD_Y) / 2 + 9, 64),
-    new THREE.MeshStandardMaterial({ color: 0x8fd07e, roughness: 1 })
+    new THREE.BoxGeometry(Math.max(FIELD_X, FIELD_Y) + 18, 0.3, Math.max(FIELD_X, FIELD_Y) + 18),
+    new THREE.MeshStandardMaterial({ color: padColor, roughness: 1 })
   );
-  pad.rotation.x = -Math.PI / 2;
-  pad.position.y = GROUND_Y + 0.012;
+  pad.position.y = GROUND_Y - 0.15;
   pad.receiveShadow = true;
+  pad.castShadow = false;
   worldGroup.add(pad);
 
-  const plateMat = new THREE.MeshStandardMaterial({ color: 0xa9d6a2, roughness: 0.55, metalness: 0 });
-  plateMesh = new THREE.Mesh(new RoundedBoxGeometry(FIELD_X * STUD + 0.7, 0.7, FIELD_Y * STUD + 0.7, 4, 0.28), plateMat);
+  const plateMat = new THREE.MeshStandardMaterial({ color: plateColor, roughness: 0.62, metalness: 0 });
+  plateMesh = new THREE.Mesh(new RoundedBoxGeometry(FIELD_X * STUD + 0.7, 0.7, FIELD_Y * STUD + 0.7, 4, 0.16), plateMat);
   plateMesh.position.y = -0.35;
   plateMesh.castShadow = true;
   plateMesh.receiveShadow = true;
   worldGroup.add(plateMesh);
 
   const studGeo = new THREE.CylinderGeometry(STUD_R, STUD_R, 0.14, 20);
-  const studMat = new THREE.MeshStandardMaterial({ color: 0xb8e0b0, roughness: 0.5 });
+  const studMat = new THREE.MeshStandardMaterial({ color: studColor, roughness: 0.5 });
   const studs = new THREE.InstancedMesh(studGeo, studMat, FIELD_X * FIELD_Y);
   const m4 = new THREE.Matrix4();
   let idx = 0;
@@ -762,38 +938,33 @@ function buildWorld() {
   studs.castShadow = false;
   worldGroup.add(studs);
 
-  buildFence(worldGroup);
-  addTrees(worldGroup);
-  addSlide(worldGroup);
-  addBalls(worldGroup);
-  addBushes(worldGroup);
-}
-
-function disposeGroup(group) {
-  group.traverse((obj) => {
-    if (obj.geometry) obj.geometry.dispose();
-    if (obj.material) {
-      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-      for (const m of mats) m.dispose();
-    }
-  });
+  if (!isClass) addYardProps(worldGroup);
 }
 
 function updateFieldSettings() {
   const span = Math.max(FIELD_X, FIELD_Y);
   if (controls) {
-    controls.maxDistance = Math.max(90, span * 4);
+    controls.maxDistance = Math.max(120, span * 4.5);
     controls.minDistance = Math.max(6, span * 0.28);
   }
   if (scene && scene.fog) {
-    scene.fog.near = span * 3.2;
-    scene.fog.far = span * 8;
+    if (currentEnv === 'classroom') {
+      scene.fog.near = Math.max(50, span * 2.2);
+      scene.fog.far = Math.max(180, span * 6.5);
+    } else {
+      scene.fog.near = span * 3.2;
+      scene.fog.far = Math.max(220, span * 8);
+    }
   }
   if (sunLight) {
     const k = Math.max(1, span / 28);
-    sunLight.position.set(-24 * k, 38 * k, 20 * k);
-    const d = Math.max(20, span * 0.9);
-    Object.assign(sunLight.shadow.camera, { left: -d, right: d, top: d, bottom: -d, near: 1, far: Math.max(110, span * 4) });
+    if (currentEnv === 'classroom') {
+      sunLight.position.set(-26 * k, 34 * k, 18 * k);
+    } else {
+      sunLight.position.set(-24 * k, 38 * k, 20 * k);
+    }
+    const d = Math.max(24, span * 1.1);
+    Object.assign(sunLight.shadow.camera, { left: -d, right: d, top: d, bottom: -d, near: 1, far: Math.max(140, span * 5) });
     sunLight.shadow.camera.updateProjectionMatrix();
   }
 }
@@ -808,6 +979,23 @@ function rebuildWorld() {
   updateFieldSettings();
 }
 
+function disposeGroup(group) {
+  if (!group) return;
+  group.traverse((obj) => {
+    if (obj.isMesh) {
+      if (obj.geometry) obj.geometry.dispose();
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      mats.forEach((m) => {
+        if (!m) return;
+        for (const k of ['map', 'emissiveMap', 'roughnessMap', 'normalMap']) {
+          if (m[k] && m[k].dispose) m[k].dispose();
+        }
+        if (m.dispose) m.dispose();
+      });
+    }
+  });
+}
+
 function applyField(x, y) {
   const f = normalizeField(x, y);
   if (f.x === FIELD_X && f.y === FIELD_Y) return f;
@@ -818,7 +1006,28 @@ function applyField(x, y) {
   return f;
 }
 
+function refreshSceneForBuild() {
+  if (!scene) return;
+  if (staticGroup) {
+    disposeGroup(staticGroup);
+    scene.remove(staticGroup);
+  }
+  buildStaticScene();
+  if (worldGroup) {
+    disposeGroup(worldGroup);
+    scene.remove(worldGroup);
+  }
+  worldGroup = new THREE.Group();
+  scene.add(worldGroup);
+  buildWorld();
+  updateFieldSettings();
+}
+
 function initScene() {
+  if (sceneReady) {
+    refreshSceneForBuild();
+    return;
+  }
   renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance', preserveDrawingBuffer: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.setSize(window.innerWidth, window.innerHeight, false);
@@ -829,16 +1038,15 @@ function initScene() {
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
   scene = new THREE.Scene();
-  scene.fog = new THREE.Fog(0xe8f7ff, 90, 220);
 
-  camera = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 0.1, 400);
+  camera = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 0.1, 600);
   camera.position.copy(viewPos('iso'));
 
   controls = new OrbitControls(camera, canvas);
   controls.enableDamping = true;
   controls.dampingFactor = 0.075;
   controls.minDistance = 8;
-  controls.maxDistance = 90;
+  controls.maxDistance = 120;
   controls.maxPolarAngle = Math.PI * 0.495;
   controls.target.set(0, 2, 0);
   controls.autoRotateSpeed = 0.9;
@@ -868,12 +1076,17 @@ function initScene() {
   ghost.renderOrder = 5;
   scene.add(ghost);
 
-  initStaticScene();
+  buildStaticScene();
   worldGroup = new THREE.Group();
   scene.add(worldGroup);
   buildWorld();
   updateFieldSettings();
-  window.addEventListener('resize', onResize);
+  if (!window.__legoResizeBound) {
+    window.addEventListener('resize', onResize);
+    window.__legoResizeBound = true;
+  }
+  sceneReady = true;
+  sceneReady = true;
 }
 
 function onResize() {
@@ -1080,6 +1293,7 @@ function exportJSON() {
     version: 1,
     name: build.name,
     field: { x: f.x, y: f.y },
+    env: ensureEnv(build),
     bricks: serializeBricks(),
     exportedAt: new Date().toISOString()
   };
@@ -1105,8 +1319,11 @@ function importJSON(file) {
       if (!normalized.length && arr.length) throw new Error('No valid pieces');
       saveActive();
       const name = (parsed && typeof parsed.name === 'string' && parsed.name.trim()) || 'Imported build';
-      const build = createBuild(name, normalized, field);
+      const env = normalizeEnv(parsed && parsed.env);
+      const build = createBuild(name, normalized, field, env);
       buildId = build.id;
+      if (scene) applyEnvironment(env, true);
+      else currentEnv = env;
       loadBricks(normalized);
       renderShapes();
       historyReset();
@@ -1190,6 +1407,19 @@ function closeModal() {
   modal.hidden = true;
 }
 
+function applyEnvironment(env, rebuildStatic = true) {
+  currentEnv = normalizeEnv(env);
+  if (!scene) return;
+  if (rebuildStatic) {
+    if (staticGroup) {
+      disposeGroup(staticGroup);
+      scene.remove(staticGroup);
+    }
+    buildStaticScene();
+  }
+  if (worldGroup) rebuildWorld();
+}
+
 function switchBuild(id) {
   const target = store.builds[id];
   if (!target) return;
@@ -1198,8 +1428,11 @@ function switchBuild(id) {
     buildId = id;
     store.activeId = id;
     const f = ensureField(target);
-    applyField(f.x, f.y);
+    const env = ensureEnv(target);
     saveStore();
+    FIELD_X = f.x;
+    FIELD_Y = f.y;
+    applyEnvironment(env, true);
     loadBricks(target.bricks);
     historyReset();
     syncNameInput();
@@ -1214,16 +1447,16 @@ function switchBuild(id) {
 function newBuild() {
   saveActive();
   const n = Object.keys(store.builds).length + 1;
-  const build = createBuild(uniqueName('Build ' + n), [], { x: FIELD_X, y: FIELD_Y });
+  const build = createBuild(uniqueName('Build ' + n), [], { x: FIELD_X, y: FIELD_Y }, currentEnv);
   buildId = build.id;
+  store.activeId = build.id;
+  saveStore();
   loadBricks([]);
   historyReset();
   syncNameInput();
   updateStats();
-  frameBuild(false);
-  refreshGhostAtLast();
   closeModal();
-  toast('New build created');
+  openSizeGate();
 }
 
 function duplicateBuild(id) {
@@ -1231,9 +1464,12 @@ function duplicateBuild(id) {
   if (!src) return;
   saveActive();
   const f = ensureField(src);
-  const build = createBuild(uniqueName(src.name + ' copy'), JSON.parse(JSON.stringify(src.bricks)), { x: f.x, y: f.y });
+  const env = ensureEnv(src);
+  const build = createBuild(uniqueName(src.name + ' copy'), JSON.parse(JSON.stringify(src.bricks)), { x: f.x, y: f.y }, env);
   buildId = build.id;
   applyField(f.x, f.y);
+  if (scene) applyEnvironment(env, true);
+  else currentEnv = env;
   loadBricks(build.bricks);
   historyReset();
   syncNameInput();
@@ -1256,7 +1492,11 @@ function deleteBuild(id) {
     buildId = next.id;
     store.activeId = next.id;
     const f = ensureField(next);
-    applyField(f.x, f.y);
+    const env = ensureEnv(next);
+    FIELD_X = f.x;
+    FIELD_Y = f.y;
+    if (scene) applyEnvironment(env, true);
+    else currentEnv = env;
     saveStore();
     loadBricks(next.bricks);
     historyReset();
@@ -1534,7 +1774,7 @@ function initUI() {
 }
 
 const SIZE_PRESETS = [16, 28, 40];
-const gate = { x: FIELD_DEFAULT, y: FIELD_DEFAULT, custom: false };
+const gate = { x: FIELD_DEFAULT, y: FIELD_DEFAULT, custom: false, env: ENV_DEFAULT };
 
 function gateField() {
   return normalizeField(gate.x, gate.y);
@@ -1555,6 +1795,12 @@ function gateOutOfBounds(field) {
 }
 
 function renderGate() {
+  const envOptions = document.getElementById('envOptions');
+  if (envOptions) {
+    envOptions.querySelectorAll('.env-opt').forEach((btn) => {
+      btn.classList.toggle('sel', normalizeEnv(btn.dataset.env) === normalizeEnv(gate.env));
+    });
+  }
   const options = document.getElementById('sizeOptions');
   if (!options) return;
   options.querySelectorAll('.size-opt').forEach((btn) => {
@@ -1584,6 +1830,7 @@ function openSizeGate() {
   const f = build ? ensureField(build) : { x: FIELD_DEFAULT, y: FIELD_DEFAULT };
   gate.x = f.x;
   gate.y = f.y;
+  gate.env = build ? ensureEnv(build) : currentEnv || ENV_DEFAULT;
   gate.custom = !(f.x === f.y && SIZE_PRESETS.includes(f.x));
   renderGate();
   const el = document.getElementById('sizeGate');
@@ -1594,10 +1841,12 @@ function startFromGate() {
   const f = gateField();
   FIELD_X = f.x;
   FIELD_Y = f.y;
+  currentEnv = normalizeEnv(gate.env);
   const build = currentBuild();
   let removed = 0;
   if (build) {
     build.field = { x: f.x, y: f.y };
+    build.env = currentEnv;
     const kept = [];
     for (const raw of build.bricks || []) {
       const b = normalizeBrick(raw);
@@ -1614,6 +1863,15 @@ function startFromGate() {
 }
 
 function initGate() {
+  const envOptions = document.getElementById('envOptions');
+  if (envOptions) {
+    envOptions.addEventListener('click', (e) => {
+      const btn = e.target.closest('.env-opt');
+      if (!btn) return;
+      gate.env = normalizeEnv(btn.dataset.env);
+      renderGate();
+    });
+  }
   const options = document.getElementById('sizeOptions');
   if (options) {
     options.addEventListener('click', (e) => {
@@ -1647,7 +1905,7 @@ function initGate() {
 
 function startScene() {
   const loading = document.getElementById('loading');
-  if (loading) loading.hidden = false;
+  if (loading) { loading.hidden = false; loading.classList.remove('gone'); }
   initScene();
   renderShapes();
   renderColors();
@@ -1655,40 +1913,37 @@ function startScene() {
   loadBricks(currentBuild() ? currentBuild().bricks : []);
   syncNameInput();
   updateStats();
-  initUI();
+  if (!uiReady) { initUI(); uiReady = true; }
   frameBuild(true);
 
   requestAnimationFrame(() => {
     if (!loading) return;
     loading.classList.add('gone');
-    setTimeout(() => loading.remove(), 500);
+    setTimeout(() => { if (loading.classList.contains('gone')) loading.hidden = true; }, 500);
   });
 
-  const clock = new THREE.Clock();
-
-  function animate() {
-    const dt = Math.min(clock.getDelta(), 0.05);
-
-    if (tween) {
-      tween.t = Math.min(1, tween.t + dt / tween.dur);
-      const t = tween.t;
-      const e = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
-      camera.position.lerpVectors(tween.fromPos, tween.toPos, e);
-      controls.target.lerpVectors(tween.fromTarget, tween.toTarget, e);
-      if (t >= 1) tween = null;
+  if (!renderer._legoLoopStarted) {
+    const clock = new THREE.Clock();
+    function animate() {
+      const dt = Math.min(clock.getDelta(), 0.05);
+      if (tween) {
+        tween.t = Math.min(1, tween.t + dt / tween.dur);
+        const t = tween.t;
+        const e = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+        camera.position.lerpVectors(tween.fromPos, tween.toPos, e);
+        controls.target.lerpVectors(tween.fromTarget, tween.toTarget, e);
+        if (t >= 1) tween = null;
+      }
+      controls.update();
+      for (const cloud of clouds) {
+        cloud.position.x += cloud.userData.speed * dt;
+        if (cloud.position.x > 160) cloud.position.x = -160;
+      }
+      renderer.render(scene, camera);
     }
-
-    controls.update();
-
-    for (const cloud of clouds) {
-      cloud.position.x += cloud.userData.speed * dt;
-      if (cloud.position.x > 160) cloud.position.x = -160;
-    }
-
-    renderer.render(scene, camera);
+    renderer.setAnimationLoop(animate);
+    renderer._legoLoopStarted = true;
   }
-
-  renderer.setAnimationLoop(animate);
 }
 
 function registerServiceWorker() {
