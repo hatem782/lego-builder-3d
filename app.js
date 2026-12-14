@@ -95,7 +95,7 @@ function normalizeField(x, y) {
 }
 
 function normalizeEnv(env) {
-  return env === 'classroom' ? 'classroom' : ENV_DEFAULT;
+  return ENV_DEFAULT;
 }
 
 function ensureField(build) {
